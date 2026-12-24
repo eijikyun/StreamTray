@@ -15,6 +15,17 @@ export function getRegistryStub(env: Env) {
   return env.ACCOUNT_REGISTRY.get(env.ACCOUNT_REGISTRY.idFromName('global-registry'));
 }
 
+/** Page to open after login: always a path of this site, encoded so it is safe in a header. */
+function safeReturnPath(raw: string | null | undefined, origin: string): string {
+  if (!raw?.startsWith('/')) return '/dashboard';
+  try {
+    const u = new URL(raw, origin);
+    return u.origin === origin ? u.pathname + u.search + u.hash : '/dashboard';
+  } catch {
+    return '/dashboard';
+  }
+}
+
 export async function handleAuthRequest(request: Request, env: Env): Promise<Response | null> {
   const url = new URL(request.url);
   const { pathname } = url;
@@ -64,8 +75,7 @@ export async function handleAuthRequest(request: Request, env: Env): Promise<Res
     const state = generateToken(16);
     const { verifier, challenge } = await createPkcePair();
     const redirectUri = `${url.origin}/api/auth/google/callback`;
-    const rawReturn = url.searchParams.get('returnTo') || '/dashboard';
-    const returnTo = rawReturn.startsWith('/') && !rawReturn.startsWith('//') ? rawReturn : '/dashboard';
+    const returnTo = safeReturnPath(url.searchParams.get('returnTo'), url.origin);
 
     const googleAuthUrl = new URL('https://accounts.google.com/o/oauth2/v2/auth');
     googleAuthUrl.searchParams.set('client_id', env.GOOGLE_CLIENT_ID);
@@ -107,70 +117,76 @@ export async function handleAuthRequest(request: Request, env: Env): Promise<Res
       return Response.redirect(`${url.origin}/?notice=auth_failed`, 302);
     }
 
-    const redirectUri = `${url.origin}/api/auth/google/callback`;
-    const tokenRes = await fetch('https://oauth2.googleapis.com/token', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-      body: new URLSearchParams({
-        client_id: env.GOOGLE_CLIENT_ID,
-        client_secret: env.GOOGLE_CLIENT_SECRET,
-        code,
-        code_verifier: stored.verifier,
-        grant_type: 'authorization_code',
-        redirect_uri: redirectUri,
-      }),
-    });
+    try {
+      const redirectUri = `${url.origin}/api/auth/google/callback`;
+      const tokenRes = await fetch('https://oauth2.googleapis.com/token', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({
+          client_id: env.GOOGLE_CLIENT_ID,
+          client_secret: env.GOOGLE_CLIENT_SECRET,
+          code,
+          code_verifier: stored.verifier,
+          grant_type: 'authorization_code',
+          redirect_uri: redirectUri,
+        }),
+      });
 
-    if (!tokenRes.ok) {
+      if (!tokenRes.ok) {
+        return Response.redirect(`${url.origin}/?notice=auth_failed`, 302);
+      }
+
+      const tokenJson = (await tokenRes.json()) as { access_token?: string };
+      if (!tokenJson.access_token) {
+        return Response.redirect(`${url.origin}/?notice=auth_failed`, 302);
+      }
+
+      const userInfoRes = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
+        headers: { Authorization: `Bearer ${tokenJson.access_token}` },
+      });
+      if (!userInfoRes.ok) {
+        return Response.redirect(`${url.origin}/?notice=auth_failed`, 302);
+      }
+
+      const profile = (await userInfoRes.json()) as {
+        sub: string;
+        email: string;
+        email_verified?: boolean;
+        name?: string;
+        picture?: string;
+      };
+
+      // Plans (founder/VIP) and the moderator whitelist trust this email: require Google to have verified it
+      if (!profile.sub || !profile.email || profile.email_verified !== true) {
+        return Response.redirect(`${url.origin}/?notice=email_unverified`, 302);
+      }
+
+      const reg = getRegistryStub(env);
+      const upsertRes = await reg.fetch('https://registry/users/upsert-google', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          googleId: profile.sub,
+          email: profile.email,
+          name: profile.name || profile.email.split('@')[0],
+          avatarUrl: profile.picture || null,
+        }),
+      });
+
+      if (!upsertRes.ok) throw new Error('Could not save the user');
+      const { user } = (await upsertRes.json()) as { user: { id: string } };
+      const sessionJwt = await createSession(user.id, 30 * 24 * 60 * 60 * 1000, env);
+
+      const nextPath = safeReturnPath(stored.returnTo, url.origin);
+      const headers = new Headers({ Location: `${url.origin}${nextPath}` });
+      headers.append('Set-Cookie', buildCookie(SESSION_COOKIE, sessionJwt, 30 * 24 * 3600, isHttps));
+      headers.append('Set-Cookie', buildCookie(OAUTH_COOKIE, '', 0, isHttps));
+
+      return new Response(null, { status: 302, headers });
+    } catch {
+      // Google unreachable or answering something unexpected: back to the home page with a notice, not a 500
       return Response.redirect(`${url.origin}/?notice=auth_failed`, 302);
     }
-
-    const tokenJson = (await tokenRes.json()) as { access_token?: string };
-    if (!tokenJson.access_token) {
-      return Response.redirect(`${url.origin}/?notice=auth_failed`, 302);
-    }
-
-    const userInfoRes = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
-      headers: { Authorization: `Bearer ${tokenJson.access_token}` },
-    });
-    if (!userInfoRes.ok) {
-      return Response.redirect(`${url.origin}/?notice=auth_failed`, 302);
-    }
-
-    const profile = (await userInfoRes.json()) as {
-      sub: string;
-      email: string;
-      email_verified?: boolean;
-      name?: string;
-      picture?: string;
-    };
-
-    // Plans (founder/VIP) and the moderator whitelist trust this email: require Google to have verified it
-    if (!profile.sub || !profile.email || profile.email_verified !== true) {
-      return Response.redirect(`${url.origin}/?notice=email_unverified`, 302);
-    }
-
-    const reg = getRegistryStub(env);
-    const upsertRes = await reg.fetch('https://registry/users/upsert-google', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        googleId: profile.sub,
-        email: profile.email,
-        name: profile.name || profile.email.split('@')[0],
-        avatarUrl: profile.picture || null,
-      }),
-    });
-
-    const { user } = (await upsertRes.json()) as { user: { id: string } };
-    const sessionJwt = await createSession(user.id, 30 * 24 * 60 * 60 * 1000, env);
-
-    const nextPath = stored.returnTo && stored.returnTo.startsWith('/') ? stored.returnTo : '/dashboard';
-    const headers = new Headers({ Location: `${url.origin}${nextPath}` });
-    headers.append('Set-Cookie', buildCookie(SESSION_COOKIE, sessionJwt, 30 * 24 * 3600, isHttps));
-    headers.append('Set-Cookie', buildCookie(OAUTH_COOKIE, '', 0, isHttps));
-
-    return new Response(null, { status: 302, headers });
   }
 
   // 4. Logout: POST /api/auth/logout

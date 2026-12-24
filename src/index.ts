@@ -40,6 +40,12 @@ export default {
     const { pathname } = url;
     const isHttps = url.protocol === 'https:';
 
+    // Plain http -> https (except local development on localhost or an IP)
+    if (!isHttps && !/^(localhost|[\d.]+|\[.*\])$/.test(url.hostname)) {
+      url.protocol = 'https:';
+      return Response.redirect(url.toString(), 308);
+    }
+
     // 1. Real-time WebSocket upgrade -> Durable Object room
     // Always resolve verified email server-side from the signed HttpOnly session cookie (anti-spoofing)
     const wsMatch = pathname.match(/^\/ws\/([a-z0-9-]{4,32})$/i);
@@ -93,23 +99,8 @@ export default {
       return Response.json({ error: 'Not found' }, { status: 404, headers: securityHeaders(isHttps) });
     }
 
-    // 5. Clean page routes -> static HTML assets with hardened security headers
-    let assetRequest = request;
-    if (
-      pathname === '/dashboard' ||
-      pathname === '/studio' ||
-      pathname === '/mod' ||
-      pathname === '/overlay' ||
-      pathname === '/privacidad' ||
-      pathname === '/terminos' ||
-      pathname === '/reembolsos'
-    ) {
-      const rewritten = new URL(request.url);
-      rewritten.pathname = `${pathname}.html`;
-      assetRequest = new Request(rewritten.toString(), request);
-    }
-
-    const assetRes = await env.ASSETS.fetch(assetRequest);
+    // 5. Pages (the assets binding maps /studio to studio.html by itself) with hardened headers
+    const assetRes = await env.ASSETS.fetch(request);
     const outHeaders = new Headers(assetRes.headers);
     for (const [k, v] of Object.entries(securityHeaders(isHttps))) {
       if (!outHeaders.has(k)) outHeaders.set(k, v);

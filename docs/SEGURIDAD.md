@@ -23,19 +23,19 @@ El repositorio es **público**: aquí no van secretos, correos ni detalles de fa
 | Quién | Cómo entra | Qué puede hacer |
 |---|---|---|
 | Dueño de la sala | Su sesión de Google (`ownerUserId` de la sala) | Todo: mods, enlaces, ajustes, borrar la sala |
-| Panel de OBS (dock) | Enlace `#dock=` (`dockToken`) | Manejar el tablero y la bandeja. **No** puede gestionar mods, rotar enlaces ni borrar la sala |
+| Panel de OBS (dock) | Enlace `#dock=` (`dockToken`) | Manejar el tablero, la bandeja, la cola y los ajustes. **No** puede gestionar mods, rotar enlaces ni borrar la sala |
 | Mod | Sesión de Google con su correo en la lista de mods de la sala, más el código o enlace de mod | Lo que permita su nivel (abajo) y el plan del dueño |
 | Overlay de OBS | `?token=` (`overlayToken`) | Solo ver |
 | Salas antiguas sin dueño | `adminToken` en `#` | Como el dueño. Existe solo por compatibilidad |
 
 **Niveles de mod** (`modbeginner`, `modmedium`, `modexpert`), comprobados en la sala:
 - **Mod básico:** todo lo que envía pasa por la cola de aprobación.
-- **Mod medio:** los textos entran directos; GIF, vídeos y audios pasan por la cola.
-- **Mod experto:** todo entra directo.
+- **Mod medio:** textos e imágenes entran directos; los GIF y las imágenes animadas (WebP o PNG) pasan por la cola. No puede enviar vídeos, audios ni YouTube.
+- **Mod experto:** todo entra directo. También configura el chat en pantalla y añade widgets de código.
 - **Borrar de la bandeja:** cada mod borra solo lo suyo (`trayOwners`, que se guarda en la sala y nunca se envía a otros clientes); el experto borra cualquier cosa.
 - **Mover cosas en el directo** exige que el dueño active «Mods en vivo» y que su plan lo incluya.
 
-Cuando el dueño cambia el nivel de un mod, la sala se lo comunica al instante (`mod:level`) y aplica el nivel nuevo desde el siguiente envío.
+Cuando el dueño cambia el nivel de un mod, la sala se lo comunica al instante (`mod:level`) y aplica el nivel nuevo desde el siguiente envío. Al expulsarlo o rotar su enlace, la sala lo desconecta y deja de atender esa conexión.
 
 ---
 
@@ -46,6 +46,8 @@ Cuando el dueño cambia el nivel de un mod, la sala se lo comunica al instante (
 - Solo se aceptan correos que Google marque como verificados (`email_verified`), porque los planes y la lista de mods se fían del correo.
 - La cookie `ss_session` va firmada con HMAC (`SESSION_SECRET`) y lleva `HttpOnly`, `SameSite=Lax` y `Secure`.
 - Cada sesión tiene un id en el registro (tabla `sessions`). **Cerrar sesión la borra**, así que una cookie copiada deja de valer. No se aceptan cookies sin id de sesión.
+- Si Google falla o responde algo inesperado, el usuario vuelve al inicio con un aviso.
+- `returnTo` solo admite rutas de la propia web (`safeReturnPath`).
 - Una cookie mal codificada se ignora; no tumba la petición con un error 500.
 
 ### Usuario de la sesión dentro de la sala
@@ -58,9 +60,11 @@ Cuando el dueño cambia el nivel de un mod, la sala se lo comunica al instante (
 ### Salas (`src/room.ts`, `src/account-registry.ts`)
 - El registro global es la fuente de verdad sobre quién es el dueño. Una sala sin dueño que el registro asigna a una cuenta lo adopta; una sala con dueño que ya no está en el registro se bloquea. El resultado se guarda (`registryState`).
 - **Borrar una sala la destruye de verdad** (`/destroy`): tokens, estado, SQLite y archivos. Las salas borradas con código antiguo se bloquean y se purgan sus archivos.
-- No se pueden listar ni adivinar salas: la API responde igual a «no existe» que a «no tienes acceso», y solo los mods de la lista ven el título.
+- No se pueden listar ni adivinar salas: la API responde igual a «no existe» que a «no tienes acceso», y solo los mods de la lista ven el título. Tener el enlace de mod no basta: `/auth` no devuelve el título ni el dueño a mods y overlays.
 - Los tokens se generan con `crypto.getRandomValues` y se comparan en tiempo constante (`constantTimeEqual`).
 - Los enlaces de mod, dock y overlay se pueden rotar; al rotarlos se desconecta a quien usaba el anterior.
+- **Para echar a alguien se usa `kick()`, nunca solo `ws.close()`:** borra los datos de la conexión antes de pedir el cierre, para que un cliente que lo ignore no pueda seguir enviando.
+- El overlay solo recibe lo que está en el tablero, nunca la bandeja.
 
 ### Planes (`src/config/plans.ts`)
 - La sala aplica en el servidor los límites del plan del dueño (en caché 60 s): mods en vivo, mods simultáneos, tamaño de archivo, espacio total y caducidad de archivos.
@@ -70,6 +74,8 @@ Cuando el dueño cambia el nivel de un mod, la sala se lo comunica al instante (
 ### Subidas de archivos (`src/routes/api.ts`, `src/storage/media-store.ts`)
 - Solo se admiten los tipos de `ALLOWED_MIME`. Además se comprueban los primeros bytes del archivo (`verifyFileMagicBytes`), porque el tipo que manda el navegador se puede falsificar.
 - El tamaño máximo es el del plan.
+- **El permiso del mod se comprueba antes de guardar** (`canStoreMedia`): correo en la lista y nivel que admita ese tipo. Guardar expulsa los archivos más antiguos, así que comprobarlo después dejaba borrar los del streamer solo con el enlace de mod.
+- Widgets de código: 20 por persona y minuto, y 60 elementos como máximo en la bandeja.
 - Sin R2, los archivos se guardan en trozos de 1 MB dentro de la sala, porque SQLite no admite valores de más de 2 MB. Cada sala tiene un tope de 200 MB y se borra lo más antiguo primero.
 - **Límites por minuto:** 20 archivos y 30 textos o GIF por persona, y 60 archivos por sala. Al pasarse se responde 429, no 500.
 - Las claves de archivo se validan (`validateMediaKey`), así que no se puede leer un archivo de otra sala.
@@ -100,7 +106,8 @@ Cuando el dueño cambia el nivel de un mod, la sala se lo comunica al instante (
 
 ### Cabeceras y CSP (`src/index.ts` → `pageCsp`, `public/_headers`)
 - La CSP permite scripts solo del propio dominio, `object-src 'none'`, `base-uri 'none'` e imágenes solo de los dominios necesarios.
-- **Está en dos sitios y hay que cambiar los dos:** las páginas HTML se sirven directamente desde los assets, sin pasar por el Worker (`run_worker_first` solo cubre `/api/*` y `/ws/*`), así que en producción la CSP que vale es la de `public/_headers`.
+- **Está en dos sitios y hay que cambiar los dos:** las páginas de `run_worker_first` (`wrangler.toml`) pasan por el Worker y usan `pageCsp`; el resto de assets se sirve directo y usa `public/_headers`. Si añades una página, ponla en `run_worker_first`.
+- El Worker redirige `http://` a `https://` (308), salvo en localhost o una IP.
 - `securityHeaders()` añade `nosniff`, `X-Frame-Options` y las demás cabeceras a las respuestas de la API.
 
 ---
@@ -140,13 +147,27 @@ Eliminar una sala la quitaba de la lista, pero la sala y sus archivos seguían v
 ### 4.9 Límites del plan comprobados solo en el navegador
 **Lección:** todo límite se aplica en la sala. El cliente solo lo muestra.
 
+### 4.10 Dar por hecho que `close()` desconecta
+`close()` solo pide el cierre. La sala seguía atendiendo a quien no lo aceptaba.
+**Lección:** quitar el acceso es cambiar el estado en el servidor; cerrar la conexión es un extra.
+
+### 4.11 Comprobar el permiso después de actuar
+El archivo se guardaba antes de mirar si el mod estaba autorizado.
+**Lección:** primero el permiso, después cualquier efecto.
+
+### 4.12 Una sola suscripción por cuenta
+Cancelar la suscripción vieja quitaba Pro aunque la nueva siguiera pagada.
+**Lección:** el estado se guarda por suscripción y el plan se calcula con todas.
+
 ---
 
 ## 5. Lista antes de cada cambio
 
+- [ ] ¿Pasan `npm test` y `npm run typecheck`? Si arreglas un error, añade antes una prueba que falle.
 - [ ] ¿Toca acceso o permisos? Prueba como dueño, como dock, con cada nivel de mod, sin sesión y con una sala creada por la versión anterior.
 - [ ] ¿Nueva ruta que reenvía a la sala? No copies las cabeceras del cliente; usa `roomHeaders()`.
 - [ ] ¿Entrada nueva del usuario? Límpiala en el servidor con `validation.ts` y ponle un límite de frecuencia si se puede repetir.
+- [ ] ¿Un servicio externo nuevo recibe datos? Añádelo a `public/privacidad.html`.
 - [ ] ¿Carga algo de otro dominio? Añádelo a la CSP **en los dos sitios** y solo para el tipo que haga falta (`img-src`, `media-src`…).
 - [ ] ¿El servidor pide una URL que manda el usuario? Lista cerrada de dominios, solo `https`, tiempo máximo y comprobación del destino final.
 - [ ] ¿Algún secreto, token o correo en el diff? `git diff --cached | grep -iE "secret|token|@gmail|key"` antes del commit.
@@ -156,5 +177,5 @@ Eliminar una sala la quitaba de la lista, pero la sala y sus archivos seguían v
 
 ## 6. Pendiente
 
-- Facturación: los fallos de lógica y la configuración del webhook están en `docs/FACTURACION.md`. Hay que arreglarlos **antes** de abrir los pagos.
+- Un mod autorizado que sube muchos archivos puede expulsar los más antiguos cuando la sala llega a su tope.
 - Los GIF por enlace dependen de Tenor, Giphy e Imgur: si los borran, dejan de verse. No es un fallo de seguridad.

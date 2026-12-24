@@ -6,7 +6,7 @@
     <title>Política de privacidad | StreamTray</title>
     <meta
       name="description"
-      content="Política de privacidad de StreamTray: qué datos recopilamos al iniciar sesión con Google, uso de cookies esenciales y cómo solicitar la eliminación de tu cuenta."
+      content="Política de privacidad de StreamTray: qué datos recopilamos al iniciar sesión con Google, con qué servicios se comparten, uso de cookies esenciales y cómo solicitar la eliminación de tu cuenta."
     />
     <link rel="canonical" href="https://app.streamtray.workers.dev/privacidad" />
     <link rel="icon" type="image/svg+xml" href="/logo.svg" />
@@ -53,33 +53,64 @@
       <p style="font-size: 13px">Última actualización: diciembre de 2026</p>
 
       <h2>1. Datos que recopilamos</h2>
-      <p>
-        Cuando inicias sesión con Google en StreamTray, únicamente recibimos tu nombre, dirección
-        de correo electrónico y foto de perfil básica de Google. No accedemos a tus correos,
-        archivos de Drive ni a ningún otro servicio privado de tu cuenta.
-      </p>
+      <ul>
+        <li><b>Tu cuenta de Google:</b> al iniciar sesión recibimos tu nombre, correo electrónico, foto de perfil e identificador de cuenta. No accedemos a tus correos, a tus archivos de Drive ni a otros servicios de tu cuenta.</li>
+        <li><b>Tu perfil:</b> el nombre y la foto que elijas si los cambias en StreamTray.</li>
+        <li><b>Tus salas:</b> el contenido que subes o escribes, los ajustes y los correos de los moderadores que autorizas.</li>
+        <li><b>Tu suscripción:</b> su estado y los identificadores que nos envía Paddle. No recibimos ni guardamos los datos de tu tarjeta.</li>
+      </ul>
 
       <h2>2. Uso de la información</h2>
       <p>
-        Usamos estos datos exclusivamente para crear y autenticar tu cuenta, guardar tus salas de
-        directo y administrar tu plan de uso. Nunca vendemos ni compartimos tu información personal
-        con terceros.
+        Usamos estos datos para crear y autenticar tu cuenta, hacer funcionar tus salas de directo y
+        administrar tu plan. No vendemos tus datos ni los usamos para publicidad. Solo los reciben los
+        servicios de la sección 3, en la medida necesaria para que StreamTray funcione.
       </p>
-
-      <h2>3. Archivos multimedia de los directos</h2>
       <p>
-        Las imágenes, GIFs, videos y audios que subes tú o tus moderadores se almacenan únicamente
-        para mostrarse en tu overlay de OBS y se eliminan automáticamente mediante reciclaje
-        temporal según los límites de tu plan.
+        En una sala, los participantes ven el nombre de los demás, y el streamer ve el correo de los
+        moderadores que autoriza.
       </p>
 
-      <h2>4. Cookies y sesiones</h2>
+      <h2>3. Servicios de terceros</h2>
+      <ul>
+        <li><b>Cloudflare:</b> aloja la web, las cuentas, las salas y los archivos.</li>
+        <li><b>Google:</b> inicio de sesión y tipografías de la web. También ayuda a establecer la conexión de la vista previa en directo.</li>
+        <li><b>Paddle:</b> procesa los pagos como vendedor autorizado (Merchant of Record). Al abrir el pago le enviamos tu correo y el identificador de tu cuenta; los datos de pago se los das directamente a Paddle. Su componente de pago se carga al abrir tu panel, por lo que recibe tu dirección IP.</li>
+        <li><b>YouTube, Tenor, Giphy e Imgur:</b> si en una sala se usa un vídeo o GIF por enlace, tu navegador lo carga desde esos servicios.</li>
+        <li><b>Twitch y YouTube:</b> si el streamer activa el chat en pantalla, leemos los mensajes públicos de su canal para mostrarlos. No los guardamos.</li>
+      </ul>
       <p>
-        Utilizamos una cookie de sesión segura (HttpOnly) únicamente para mantener tu sesión
-        iniciada. No utilizamos cookies de publicidad ni rastreadores de terceros.
+        Cuando tu navegador carga contenido de estos servicios, reciben datos técnicos como tu
+        dirección IP. Cada uno los trata según su propia política de privacidad y puede hacerlo fuera
+        de tu país.
+      </p>
+      <p>
+        La vista previa en directo conecta de forma directa al streamer con sus moderadores, por lo que
+        sus equipos pueden conocer la dirección IP del otro.
       </p>
 
-      <h2>5. Responsable del tratamiento y contacto</h2>
+      <h2>4. Archivos multimedia y conservación</h2>
+      <p>
+        Los archivos que subes tú o tus moderadores se guardan para usarlos en tu directo. En el plan
+        gratuito se borran a las 6 horas y en la prueba de Pro a las 24 horas. En Pro no caducan: se
+        conservan hasta que eliminas la sala o hasta que esta llega a su límite de espacio, momento en
+        que se borran primero los más antiguos. Quitar un elemento de la bandeja no borra su archivo.
+      </p>
+      <p>
+        Quien tenga el enlace directo de un archivo puede verlo, así que no subas contenido
+        confidencial. Los datos de tu cuenta se conservan hasta que pidas su eliminación.
+      </p>
+
+      <h2>5. Cookies y almacenamiento del navegador</h2>
+      <p>
+        Usamos una cookie de sesión segura (HttpOnly), que dura hasta 30 días o hasta que cierras
+        sesión, y otra temporal de 10 minutos durante el inicio de sesión con Google. En tu navegador
+        guardamos también tu tema, el aviso de cookies y, si eres moderador, el acceso a la sala
+        mientras la pestaña está abierta. No usamos cookies de publicidad ni de seguimiento. Los
+        servicios de la sección 3 pueden usar las suyas.
+      </p>
+
+      <h2>6. Responsable del tratamiento y contacto</h2>
       <p>
         StreamTray es un servicio digital operado por Eiji Arboleda Giraldo (eijjikyun), con sede
         en Florida, Valle del Cauca, Colombia. Puedes solicitar el acceso, corrección o eliminación

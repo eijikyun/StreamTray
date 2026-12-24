@@ -106,6 +106,22 @@ export function validateMediaKey(key: string): { roomId: string } | null {
   return { roomId: match[1] };
 }
 
+/** Animated WebP or PNG: they move like a GIF, so they follow the same approval rule. */
+export function isAnimatedImage(buf: ArrayBuffer, mimeType: string): boolean {
+  const b = new Uint8Array(buf);
+  const tag = (i: number) => String.fromCharCode(...b.subarray(i, i + 4));
+  if (mimeType === 'image/webp') return b.length > 20 && tag(12) === 'VP8X' && (b[20] & 0x02) !== 0;
+  if (mimeType !== 'image/png') return false;
+  // PNG: walk the chunks; an animated one has "acTL" before the image data
+  const view = new DataView(buf);
+  for (let i = 8; i + 8 <= b.length; i += view.getUint32(i) + 12) {
+    const type = tag(i + 4);
+    if (type === 'acTL') return true;
+    if (type === 'IDAT') return false;
+  }
+  return false;
+}
+
 /**
  * Verify actual binary magic bytes match the declared MIME type.
  * Prevents attackers from uploading spoofed HTML/SVG/executables disguised as media.

@@ -5,7 +5,8 @@ compatibility_date = "2025-04-01"
 [assets]
 directory = "./public"
 binding = "ASSETS"
-run_worker_first = ["/api/*", "/ws/*"]
+# Pages go through the Worker too, so http:// is redirected to https://
+run_worker_first = ["/api/*", "/ws/*", "/", "/dashboard", "/studio", "/mod", "/overlay", "/privacidad", "/terminos", "/reembolsos"]
 
 [[durable_objects.bindings]]
 name = "STREAM_ROOM"

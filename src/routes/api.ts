@@ -2,6 +2,7 @@ import { getPlanLimits, type PlanId } from '../config/plans';
 import { getSessionUserId } from '../security/session';
 import {
   ALLOWED_MIME,
+  isAnimatedImage,
   normalizeModCode,
   randomRoomId,
   sanitizeDisplayName,
@@ -131,10 +132,9 @@ export async function handleApiRequest(request: Request, env: Env): Promise<Resp
         { status: 401, headers: securityHeaders() }
       );
     }
-    return new Response(res.body, {
-      status: res.status,
-      headers: { 'Content-Type': 'application/json', ...securityHeaders() },
-    });
+    const data = (await res.json()) as { role: string };
+    // A mod or overlay link alone (it may have leaked) doesn't reveal the room's title or owner
+    return Response.json(data.role === 'admin' ? data : { ok: true, role: data.role }, { headers: securityHeaders() });
   }
 
   // 3. Rotate mod or overlay token: POST /api/rooms/:roomId/tokens/regenerate
@@ -315,6 +315,7 @@ export async function handleApiRequest(request: Request, env: Env): Promise<Resp
       sender,
       token,
       uid,
+      email: callerEmail,
     });
     if (!saved.ok) {
       return Response.json({ error: saved.error || 'Error al guardar archivo' }, { status: saved.status || 500 });
@@ -335,7 +336,7 @@ export async function handleApiRequest(request: Request, env: Env): Promise<Resp
     const trayRes = await stub.fetch('https://room/tray', {
       method: 'POST',
       headers: roomHeaders(uid),
-      body: JSON.stringify({ token, email: callerEmail, item: trayItem, autoSpawn }),
+      body: JSON.stringify({ token, email: callerEmail, item: trayItem, autoSpawn, animated: isAnimatedImage(fileBuf, file.type) }),
     });
 
     return new Response(trayRes.body, {
@@ -646,7 +647,12 @@ export async function handleApiRequest(request: Request, env: Env): Promise<Resp
 
   // 7. Serve proxied media: GET /api/media/rooms/:roomId/:file
   if (pathname.startsWith('/api/media/') && (request.method === 'GET' || request.method === 'HEAD')) {
-    const key = decodeURIComponent(pathname.slice('/api/media/'.length));
+    let key: string;
+    try {
+      key = decodeURIComponent(pathname.slice('/api/media/'.length));
+    } catch {
+      return new Response('Bad request', { status: 400 });
+    }
     const parsed = validateMediaKey(key);
     if (!parsed) {
       return new Response('Forbidden', { status: 403 });

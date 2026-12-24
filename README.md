@@ -15,6 +15,10 @@ Plataforma web en tiempo real para que streamers y moderadores preparen y proyec
 - **Proxy de medios y validación binaria:** verificación de *magic bytes*, compresión multimedia en cliente y aislamiento de recursos para proteger la privacidad del streamer.
 - **Arquitectura modular en TypeScript:** separación por módulos de enrutamiento, almacenamiento intercambiable, seguridad y control en tiempo real (ver [docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md)).
 
+## Pruebas
+
+`npm test` prueba en local el inicio de sesión, los permisos de los moderadores, los pagos y la seguridad. No toca producción.
+
 ## Licencia
 
 Distribuido bajo licencia **GNU AGPL-3.0**. Consulta [LICENSE](./LICENSE).

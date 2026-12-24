@@ -1,4 +1,4 @@
-﻿{
+{
   "name": "streamtray",
   "version": "0.1.0",
   "private": true,
@@ -8,11 +8,13 @@
   "scripts": {
     "dev": "wrangler dev --port 8787",
     "deploy": "wrangler deploy",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test": "node --test \"test/*.test.mjs\""
   },
-  "dependencies": {},
   "devDependencies": {
     "@cloudflare/workers-types": "^4.20250408.0",
+    "esbuild": "0.28.2",
+    "miniflare": "5.20261208.1",
     "typescript": "^5.8.2",
     "wrangler": "^4.10.0"
   }

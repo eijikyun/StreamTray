@@ -18,6 +18,8 @@ export interface Env {
   PADDLE_PRICE_YEARLY?: string;
   PADDLE_WEBHOOK_SECRET?: string;
   PADDLE_ENV?: string;
+  /** Optional, with subscription.write: cancels the subscription in Paddle after a full refund. */
+  PADDLE_API_KEY?: string;
   VIP_EMAILS?: string;
   FOUNDER_EMAILS?: string;
 }

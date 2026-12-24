@@ -10,11 +10,13 @@ export interface SaveMediaInput {
   token: string;
   /** Signed-session user id of the uploader (owner admins authenticate with it). */
   uid?: string | null;
+  /** Verified email of the uploader: the room checks it against the mod whitelist before storing. */
+  email?: string;
 }
 
 /**
  * Storage abstraction so switching between free SQLite Durable Objects
- * and Cloudflare R2 (+ QuotaGuard) requires zero changes in routes or UI.
+ * and Cloudflare R2 requires zero changes in routes or UI.
  */
 export async function saveMediaObject(
   env: Env,
@@ -23,9 +25,11 @@ export async function saveMediaObject(
 ): Promise<{ ok: boolean; error?: string; status?: number }> {
   const fail = (status: number) => ({
     ok: false,
-    status: status === 413 || status === 429 ? status : 500,
+    status: status === 403 || status === 413 || status === 429 ? status : 500,
     error:
-      status === 413
+      status === 403
+        ? 'No tienes permiso para subir este archivo a la sala.'
+        : status === 413
         ? 'La sala no tiene espacio para este archivo en tu plan.'
         : status === 429
           ? 'Vas muy rápido. Espera un minuto antes de subir más archivos.'
@@ -38,7 +42,7 @@ export async function saveMediaObject(
     const regRes = await stub.fetch('https://room/media-register', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', ...uidHeaders },
-      body: JSON.stringify({ key: input.key, size: input.data.byteLength, token: input.token }),
+      body: JSON.stringify({ key: input.key, size: input.data.byteLength, token: input.token, email: input.email, mime: input.mimeType }),
     });
     if (!regRes.ok) return fail(regRes.status);
     await env.MEDIA_BUCKET.put(input.key, input.data, {
@@ -55,7 +59,7 @@ export async function saveMediaObject(
     return { ok: true };
   }
 
-  const putUrl = `https://room/media?key=${encodeURIComponent(input.key)}&mime=${encodeURIComponent(input.mimeType)}&token=${encodeURIComponent(input.token)}`;
+  const putUrl = `https://room/media?key=${encodeURIComponent(input.key)}&mime=${encodeURIComponent(input.mimeType)}&token=${encodeURIComponent(input.token)}&email=${encodeURIComponent(input.email ?? '')}`;
   const putRes = await stub.fetch(putUrl, {
     method: 'PUT',
     headers: uidHeaders,

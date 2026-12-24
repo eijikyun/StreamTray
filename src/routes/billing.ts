@@ -21,14 +21,14 @@ async function hmacSha256Hex(secret: string, payload: string): Promise<string> {
  * Includes replay protection (rejects timestamps older than 5 minutes).
  */
 async function verifyPaddleSignature(secret: string, rawBody: string, header: string): Promise<boolean> {
-  const parts: Record<string, string> = {};
+  let ts = '';
+  const signatures: string[] = []; // Paddle sends several h1 while the secret is being rotated
   for (const seg of header.split(';')) {
-    const [k, v] = seg.split('=');
-    if (k && v) parts[k.trim()] = v.trim();
+    const [k, v] = seg.split('=').map((x) => x.trim());
+    if (k === 'ts' && v) ts = v;
+    else if (k === 'h1' && v) signatures.push(v);
   }
-  const ts = parts.ts;
-  const h1 = parts.h1;
-  if (!ts || !h1) return false;
+  if (!ts || !signatures.length) return false;
 
   const tsNum = Number(ts);
   if (!Number.isFinite(tsNum) || Math.abs(Math.floor(Date.now() / 1000) - tsNum) > 300) {
@@ -36,7 +36,54 @@ async function verifyPaddleSignature(secret: string, rawBody: string, header: st
   }
 
   const expected = await hmacSha256Hex(secret, `${ts}:${rawBody}`);
-  return constantTimeEqual(expected, h1);
+  return signatures.some((h1) => constantTimeEqual(expected, h1));
+}
+
+const isSandbox = (env: Env) => env.PADDLE_ENV === 'sandbox' || Boolean(env.PADDLE_CLIENT_TOKEN?.startsWith('test_'));
+
+type PaddleAdjustment = {
+  action?: string;
+  status?: string;
+  type?: string;
+  items?: Array<{ type?: string }>;
+  subscription_id?: string | null;
+};
+
+/**
+ * Refunds and disputes (`adjustment.*`). Paddle returns the money but leaves the subscription open, so we
+ * remove Pro and, on a full refund, cancel it. A dispute only removes Pro: canceling can't be undone and
+ * the dispute may be won (`chargeback_reverse` gives Pro back).
+ */
+async function handleAdjustment(env: Env, adj: PaddleAdjustment, occurredAt: number): Promise<Response> {
+  const headers = securityHeaders();
+  const isFull = adj.type === 'full' || Boolean(adj.items?.length && adj.items.every((i) => i.type === 'full'));
+  const refund = adj.action === 'refund' && isFull;
+  const relevant = refund || adj.action === 'chargeback' || adj.action === 'chargeback_reverse';
+  if (!adj.subscription_id || adj.status !== 'approved' || !relevant) {
+    return Response.json({ ok: true, ignored: true }, { headers });
+  }
+
+  const id = encodeURIComponent(adj.subscription_id);
+  const res = await getRegistryStub(env).fetch(`https://registry/subscriptions/${id}/adjustment`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ refunded: adj.action !== 'chargeback_reverse', occurredAt }),
+  });
+  if (!res.ok) return Response.json({ error: 'Refund not applied' }, { status: 500, headers });
+
+  const { shouldCancel } = (await res.json()) as { shouldCancel: boolean };
+  if (!refund || !shouldCancel) return Response.json({ ok: true }, { headers });
+  if (!env.PADDLE_API_KEY) return Response.json({ ok: true, cancelManually: true }, { headers });
+
+  const cancelRes = await fetch(`https://${isSandbox(env) ? 'sandbox-' : ''}api.paddle.com/subscriptions/${id}/cancel`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${env.PADDLE_API_KEY}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ effective_from: 'immediately' }),
+    signal: AbortSignal.timeout(4000),
+  }).catch(() => null);
+  // Not canceled: Paddle sends the event again and we retry (once `subscription.canceled` arrives, we don't)
+  if (!cancelRes?.ok) return Response.json({ error: 'Subscription not canceled' }, { status: 500, headers });
+  return Response.json({ ok: true, canceled: true }, { headers });
 }
 
 /**
@@ -51,10 +98,7 @@ export async function handleBillingRequest(request: Request, env: Env): Promise<
     const enabled = Boolean(
       env.PADDLE_CLIENT_TOKEN && env.PADDLE_PRICE_MONTHLY && env.PADDLE_PRICE_YEARLY
     );
-    const environment =
-      env.PADDLE_ENV === 'sandbox' || env.PADDLE_CLIENT_TOKEN?.startsWith('test_')
-        ? 'sandbox'
-        : 'production';
+    const environment = isSandbox(env) ? 'sandbox' : 'production';
 
     return Response.json(
       {
@@ -96,7 +140,7 @@ export async function handleBillingRequest(request: Request, env: Env): Promise<
       return Response.json({ error: 'Invalid signature' }, { status: 401 });
     }
 
-    const payload = JSON.parse(rawBody) as {
+    type PaddleEvent = {
       event_id?: string;
       event_type?: string;
       occurred_at?: string;
@@ -105,18 +149,35 @@ export async function handleBillingRequest(request: Request, env: Env): Promise<
         customer_id?: string;
         status?: string;
         custom_data?: { user_id?: string };
+        current_billing_period?: { starts_at?: string } | null;
         management_urls?: {
           update_payment_method?: string;
           cancel?: string;
         };
       };
     };
+    let payload: PaddleEvent | null = null;
+    try {
+      payload = JSON.parse(rawBody) as PaddleEvent;
+    } catch {
+      // handled below
+    }
+    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+      return Response.json({ error: 'Invalid event' }, { status: 400, headers: securityHeaders() });
+    }
 
     const eventType = payload.event_type || '';
+    const parsedOccurredAt = payload.occurred_at ? Date.parse(payload.occurred_at) : NaN;
+    const occurredAt = Number.isFinite(parsedOccurredAt) ? parsedOccurredAt : Date.now();
+
+    if (eventType === 'adjustment.created' || eventType === 'adjustment.updated') {
+      return handleAdjustment(env, (payload.data ?? {}) as PaddleAdjustment, occurredAt);
+    }
+
     const userId = payload.data?.custom_data?.user_id;
     const customerId = payload.data?.customer_id;
 
-    // Only subscription lifecycle events change plan state (prevents one-off or refunded transactions from granting permanent Pro).
+    // Only subscription lifecycle events change plan state (a one-off payment must not grant Pro); refunds arrive as adjustment.*, above.
     const SUBSCRIPTION_EVENTS = new Set([
       'subscription.created',
       'subscription.activated',
@@ -151,11 +212,10 @@ export async function handleBillingRequest(request: Request, env: Env): Promise<
       return Response.json({ ok: true, ignored: true }, { headers: securityHeaders() });
     }
 
-    const parsedOccurredAt = payload.occurred_at ? Date.parse(payload.occurred_at) : NaN;
-    const occurredAt = Number.isFinite(parsedOccurredAt) ? parsedOccurredAt : Date.now();
+    const periodStartsAt = Date.parse(payload.data?.current_billing_period?.starts_at ?? '');
 
     const reg = getRegistryStub(env);
-    await reg.fetch(`https://registry/users/${encodeURIComponent(userId)}/plan`, {
+    const planRes = await reg.fetch(`https://registry/users/${encodeURIComponent(userId)}/plan`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -165,10 +225,15 @@ export async function handleBillingRequest(request: Request, env: Env): Promise<
         occurredAt,
         subscriptionId: payload.data?.id,
         subscriptionStatus: status || eventType,
+        periodStartsAt: Number.isFinite(periodStartsAt) ? periodStartsAt : null,
         manageUrl: payload.data?.management_urls?.update_payment_method ?? null,
         cancelUrl: payload.data?.management_urls?.cancel ?? null,
       }),
     });
+    if (!planRes.ok) {
+      // Not applied: anything but 2xx makes Paddle retry and show the failure in its panel
+      return Response.json({ error: 'Plan not updated' }, { status: 500, headers: securityHeaders() });
+    }
 
     return Response.json({ ok: true }, { headers: securityHeaders() });
   }

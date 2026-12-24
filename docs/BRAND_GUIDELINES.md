@@ -27,10 +27,10 @@ El isotipo oficial (`public/logo.svg`) es un monograma geométrico formado por d
 | Alabaster | `#FAFAFA` | `--bg` | Fondo general de la app |
 | Backstage Gray | `#E9ECF1` | `--backstage` | Margen proporcional 16:9 fuera de cámara |
 | Hairline Border | `#E5E7EB` | `--border` | Bordes finos de `1px` |
-| Muted Slate | `#6B7280` | `--muted` | Textos secundarios |
-| Emerald Live | `#10B981` | `--emerald` | Estado `OBS conectado` y `Mods en vivo` |
+| Muted Slate | `#525866` | `--muted` | Textos secundarios |
+| Emerald Live | `#047857` | `--emerald` | Estado `OBS conectado` y `Mods en vivo` |
 | Selection Blue | `#2563EB` | `--select-blue` | Marco y tiradores de selección |
-| Amber Notice | `#F59E0B` | `--amber` | Avisos experimentales |
+| Amber Notice | `#B45309` | `--amber` | Avisos experimentales |
 | Panic Red | `#DC2626` | `--danger` | Botón de pánico y rotación de tokens |
 
 ## 4. Tipografía

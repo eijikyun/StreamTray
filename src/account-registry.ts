@@ -72,7 +72,21 @@ export class AccountRegistry extends DurableObject<Env> {
         received_at INTEGER NOT NULL
       );
 
-      -- Latest subscription state and Paddle management links per user
+      -- State of each Paddle subscription (a user can have several, e.g. when moving from monthly to yearly)
+      CREATE TABLE IF NOT EXISTS subscriptions (
+        subscription_id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL,
+        status TEXT NOT NULL,
+        occurred_at INTEGER NOT NULL,
+        manage_url TEXT,
+        cancel_url TEXT,
+        period_starts_at INTEGER, -- start of the billing period being paid
+        refunded_at INTEGER,      -- full refund or lost dispute; a later period is a new payment
+        adjusted_at INTEGER       -- last refund/dispute event applied (ordering)
+      );
+      CREATE INDEX IF NOT EXISTS idx_subscriptions_user ON subscriptions(user_id);
+
+      -- Old table (one row per user): only read, to copy its rows below
       CREATE TABLE IF NOT EXISTS billing_subscriptions (
         user_id TEXT PRIMARY KEY,
         subscription_id TEXT,
@@ -88,6 +102,10 @@ export class AccountRegistry extends DurableObject<Env> {
         custom_name INTEGER NOT NULL DEFAULT 0,
         custom_avatar INTEGER NOT NULL DEFAULT 0
       );
+
+      INSERT OR IGNORE INTO subscriptions (subscription_id, user_id, status, occurred_at, manage_url, cancel_url)
+        SELECT subscription_id, user_id, COALESCE(status, ''), occurred_at, manage_url, cancel_url
+          FROM billing_subscriptions WHERE subscription_id IS NOT NULL;
     `);
   }
 
@@ -103,6 +121,20 @@ export class AccountRegistry extends DurableObject<Env> {
     }
   }
 
+  /** Any subscription being paid (and not refunded) keeps Pro, whatever happened to the others. */
+  private isPaying(userId: string, subscriptionId?: string): boolean {
+    return this.ctx.storage.sql
+      .exec(
+        `SELECT 1 FROM subscriptions
+          WHERE user_id = ? AND (? IS NULL OR subscription_id = ?) AND status IN ('active', 'trialing')
+            AND (refunded_at IS NULL OR period_starts_at > refunded_at)`,
+        userId,
+        subscriptionId ?? null,
+        subscriptionId ?? null
+      )
+      .toArray().length > 0;
+  }
+
   private normalizeUser(row: UserRow): UserProfile {
     const designated = resolveDesignatedPlan(row.email, this.env.FOUNDER_EMAILS, this.env.VIP_EMAILS);
     let plan: PlanId = designated ?? ((row.plan as PlanId) || 'free');
@@ -112,7 +144,8 @@ export class AccountRegistry extends DurableObject<Env> {
     }
     const subRows = this.ctx.storage.sql
       .exec<{ manage_url: string | null; cancel_url: string | null }>(
-        'SELECT manage_url, cancel_url FROM billing_subscriptions WHERE user_id = ?',
+        `SELECT manage_url, cancel_url FROM subscriptions WHERE user_id = ?
+          ORDER BY status IN ('active', 'trialing') DESC, occurred_at DESC LIMIT 1`,
         row.id
       )
       .toArray();
@@ -306,9 +339,14 @@ export class AccountRegistry extends DurableObject<Env> {
         subscriptionStatus?: string;
         manageUrl?: string | null;
         cancelUrl?: string | null;
+        periodStartsAt?: number | null;
       };
       if (body.plan !== 'none' && body.plan !== 'free' && body.plan !== 'pro') {
         return Response.json({ error: 'Invalid plan' }, { status: 400 });
+      }
+
+      if (!this.ctx.storage.sql.exec('SELECT 1 FROM users WHERE id = ?', userId).toArray().length) {
+        return Response.json({ error: 'User not found' }, { status: 404 });
       }
 
       const now = Date.now();
@@ -324,50 +362,41 @@ export class AccountRegistry extends DurableObject<Env> {
         }
       }
 
-      const existingSub = this.ctx.storage.sql
+      const subscriptionId = body.subscriptionId || `user:${userId}`;
+      const existing = this.ctx.storage.sql
         .exec<{ occurred_at: number; manage_url: string | null; cancel_url: string | null }>(
-          'SELECT occurred_at, manage_url, cancel_url FROM billing_subscriptions WHERE user_id = ?',
-          userId
+          'SELECT occurred_at, manage_url, cancel_url FROM subscriptions WHERE subscription_id = ?',
+          subscriptionId
         )
-        .toArray();
+        .toArray()[0];
+      const stale = Boolean(existing && occurredAt < existing.occurred_at);
 
-      if (existingSub.length > 0 && occurredAt < existingSub[0].occurred_at) {
-        if (eventId) {
-          this.ctx.storage.sql.exec(
-            'INSERT OR IGNORE INTO billing_events (event_id, received_at) VALUES (?, ?)',
-            eventId,
-            now
-          );
-        }
-        return Response.json({ ok: true, stale: true });
+      if (!stale) {
+        this.ctx.storage.sql.exec(
+          `INSERT INTO subscriptions (subscription_id, user_id, status, occurred_at, manage_url, cancel_url, period_starts_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(subscription_id) DO UPDATE SET
+             user_id = excluded.user_id,
+             status = excluded.status,
+             occurred_at = excluded.occurred_at,
+             manage_url = excluded.manage_url,
+             cancel_url = excluded.cancel_url,
+             period_starts_at = COALESCE(excluded.period_starts_at, subscriptions.period_starts_at)`,
+          subscriptionId,
+          userId,
+          body.subscriptionStatus ?? '',
+          occurredAt,
+          this.sanitizePaddleUrl(body.manageUrl) ?? existing?.manage_url ?? null,
+          this.sanitizePaddleUrl(body.cancelUrl) ?? existing?.cancel_url ?? null,
+          body.periodStartsAt ?? null
+        );
+        this.ctx.storage.sql.exec(
+          'UPDATE users SET plan = ?, billing_customer_id = COALESCE(?, billing_customer_id) WHERE id = ?',
+          this.isPaying(userId) ? 'pro' : signupPlan(),
+          body.billingCustomerId ?? null,
+          userId
+        );
       }
-
-      const manageUrl = this.sanitizePaddleUrl(body.manageUrl) ?? existingSub[0]?.manage_url ?? null;
-      const cancelUrl = this.sanitizePaddleUrl(body.cancelUrl) ?? existingSub[0]?.cancel_url ?? null;
-
-      this.ctx.storage.sql.exec(
-        'UPDATE users SET plan = ?, billing_customer_id = COALESCE(?, billing_customer_id) WHERE id = ?',
-        body.plan,
-        body.billingCustomerId ?? null,
-        userId
-      );
-
-      this.ctx.storage.sql.exec(
-        `INSERT INTO billing_subscriptions (user_id, subscription_id, status, occurred_at, manage_url, cancel_url)
-         VALUES (?, ?, ?, ?, ?, ?)
-         ON CONFLICT(user_id) DO UPDATE SET
-           subscription_id = COALESCE(excluded.subscription_id, billing_subscriptions.subscription_id),
-           status = COALESCE(excluded.status, billing_subscriptions.status),
-           occurred_at = excluded.occurred_at,
-           manage_url = excluded.manage_url,
-           cancel_url = excluded.cancel_url`,
-        userId,
-        body.subscriptionId ?? null,
-        body.subscriptionStatus ?? null,
-        occurredAt,
-        manageUrl,
-        cancelUrl
-      );
 
       if (eventId) {
         this.ctx.storage.sql.exec(
@@ -379,7 +408,37 @@ export class AccountRegistry extends DurableObject<Env> {
         this.ctx.storage.sql.exec('DELETE FROM billing_events WHERE received_at < ?', now - 90 * 24 * 60 * 60 * 1000);
       }
 
-      return Response.json({ ok: true });
+      return Response.json(stale ? { ok: true, stale: true } : { ok: true });
+    }
+
+    // Refund or dispute of a subscription, from a verified billing webhook. Safe to repeat.
+    const adjustMatch = url.pathname.match(/^\/subscriptions\/([a-z0-9_-]+)\/adjustment$/i);
+    if (adjustMatch && request.method === 'POST') {
+      const id = adjustMatch[1];
+      const { refunded, occurredAt } = (await request.json()) as { refunded: boolean; occurredAt: number };
+      const sub = this.ctx.storage.sql
+        .exec<{ user_id: string; status: string; adjusted_at: number | null }>(
+          'SELECT user_id, status, adjusted_at FROM subscriptions WHERE subscription_id = ?',
+          id
+        )
+        .toArray()[0];
+      if (!sub) return Response.json({ error: 'Subscription not found' }, { status: 404 });
+
+      if (occurredAt >= (sub.adjusted_at ?? 0)) {
+        this.ctx.storage.sql.exec(
+          'UPDATE subscriptions SET refunded_at = ?, adjusted_at = ? WHERE subscription_id = ?',
+          refunded ? occurredAt : null,
+          occurredAt,
+          id
+        );
+        this.ctx.storage.sql.exec(
+          'UPDATE users SET plan = ? WHERE id = ?',
+          this.isPaying(sub.user_id) ? 'pro' : signupPlan(),
+          sub.user_id
+        );
+      }
+      // Still open in Paddle although its money was returned: it would charge again
+      return Response.json({ ok: true, shouldCancel: refunded && sub.status !== 'canceled' && !this.isPaying(sub.user_id, id) });
     }
 
     // Update user display name and/or custom avatar photo
